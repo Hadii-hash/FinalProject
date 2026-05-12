@@ -1,197 +1,466 @@
+// ============================================================
+//   ARCADE OS v3.1 — LCD 16x2 + Joystick + Shift Register
+//   Selection: JOYSTICK UP to enter games
+// ============================================================
+
 #include <LiquidCrystal.h>
 
-LiquidCrystal lcd(2, 3, 7, 8, 9, 10);
+// ── PIN MAP ─────────────────────────────────────────────────
+const int PIN_RS    = 2;
+const int PIN_EN    = 3;
+const int PIN_D4    = 7;
+const int PIN_D5    = 8;
+const int PIN_D6    = 9;
+const int PIN_D7    = 10;
 
-// Pins
-const int dataPin = 4, latchPin = 5, clockPin = 11;
-const int joyX = A0, joyY = A1; 
-const int buzzer = 6, signalLED = 12;
+const int PIN_DATA  = 4;
+const int PIN_LATCH = 5;
+const int PIN_CLK   = 11;
+const int PIN_JOY_X = A0;
+const int PIN_JOY_Y = A1;
+const int PIN_BTN   = 13; 
+const int PIN_LED   = 12; 
+const int PIN_BUZZ  = 6;
 
-// --- CUSTOM ASSETS ---
-byte charDino[8]   = { B00111, B00101, B00111, B10110, B11111, B01110, B01010, B00000 };
-byte charCactus[8] = { B00000, B00100, B10101, B00100, B00100, B00100, B00100, B00000 };
-byte charHeart[8]  = { B00000, B01010, B11111, B11111, B01110, B00100, B00000, B00000 };
-byte charCloud[8]  = { B00110, B01111, B11111, B00000, B00000, B00000, B00000, B00000 };
-byte charMeteor[8] = { B00000, B01110, B11111, B11111, B01110, B00100, B00000, B00000 };
-byte charShield[8] = { B11111, B11111, B00000, B00000, B00000, B00000, B00000, B00000 };
-byte charBird[8]   = { B00000, B00110, B11111, B01011, B11111, B00110, B00000, B00000 };
+LiquidCrystal lcd(PIN_RS, PIN_EN, PIN_D4, PIN_D5, PIN_D6, PIN_D7);
 
-int selectedGame = 0;
-int highScoreReflex = 9999; // Lower is better for reaction time
+// ── CUSTOM CHARACTER SLOTS ──────────────────────────────────
+#define SLOT_A  0
+#define SLOT_B  1
+#define SLOT_C  2
+#define SLOT_D  3
+#define SLOT_E  4
+#define SLOT_F  5
+
+// ── GLOBAL STATE ────────────────────────────────────────────
+int  g_selectedGame = 0;
+int  g_hiScore[4]   = {0, 0, 0, 0};
+const int NUM_GAMES = 4;
+
+// ── SPRITE DEFINITIONS ──────────────────────────────────────
+byte SPR_DINO[8]    = { B00111, B00101, B00111, B10110, B11111, B01110, B01010, B00000 };
+byte SPR_CACTUS[8]  = { B00100, B10101, B10101, B01110, B00100, B00100, B11100, B00000 };
+byte SPR_CACTUS2[8] = { B00010, B10010, B01110, B11111, B00100, B00100, B01110, B00000 };
+byte SPR_CLOUD[8]   = { B00000, B00110, B01111, B11111, B11111, B00000, B00000, B00000 };
+byte SPR_BIRD[8]    = { B00000, B00000, B01010, B11111, B01110, B00000, B00000, B00000 };
+byte SPR_BLOCK[8]   = { B11111, B11111, B11111, B11111, B11111, B11111, B11111, B11111 };
+byte SPR_HEAD[8]    = { B00000, B01110, B10101, B11011, B11111, B01110, B00100, B00000 };
+byte SPR_FOOD[8]    = { B00000, B00100, B01110, B11111, B01110, B00100, B00000, B00000 };
+byte SPR_TAIL[8]    = { B00000, B00000, B01110, B01110, B01110, B00000, B00000, B00000 };
+
+// ── HARDWARE HELPERS ────────────────────────────────────────
+
+void ledWrite(byte pattern) {
+  digitalWrite(PIN_LATCH, LOW);
+  shiftOut(PIN_DATA, PIN_CLK, MSBFIRST, pattern);
+  digitalWrite(PIN_LATCH, HIGH);
+}
+
+void ledFlash(int times, int onMs, int offMs) {
+  for (int i = 0; i < times; i++) {
+    ledWrite(0xFF); delay(onMs);
+    ledWrite(0x00); delay(offMs);
+  }
+}
+
+void beep(int freq, int dur) { tone(PIN_BUZZ, freq, dur); }
+
+void playMelody(const int* notes, const int* durs, int len) {
+  for (int i = 0; i < len; i++) {
+    if (notes[i] == 0) noTone(PIN_BUZZ);
+    else tone(PIN_BUZZ, notes[i], durs[i]);
+    delay(durs[i] + 15);
+  }
+  noTone(PIN_BUZZ);
+}
+
+// ── JOYSTICK ────────────────────────────────────────────────
+bool joyRight() { return analogRead(PIN_JOY_X) > 780; }
+bool joyLeft()  { return analogRead(PIN_JOY_X) < 240; }
+bool joyUp()    { return analogRead(PIN_JOY_Y) > 780; }
+bool joyDown()  { return analogRead(PIN_JOY_Y) < 240; }
+bool btnDown()  { return digitalRead(PIN_BTN) == LOW; }
+bool anyInput() { return joyRight() || joyLeft() || joyUp() || joyDown() || btnDown(); }
+
+void waitAnyRelease() { while (anyInput()) delay(10); }
+
+bool waitForPress(unsigned long timeoutMs = 5000) {
+  unsigned long t = millis();
+  while (millis() - t < timeoutMs) {
+    if (anyInput()) return true;
+  }
+  return false;
+}
+
+// ── SETUP & BOOT ────────────────────────────────────────────
 
 void setup() {
-  pinMode(signalLED, OUTPUT); pinMode(buzzer, OUTPUT);
-  pinMode(dataPin, OUTPUT); pinMode(latchPin, OUTPUT); pinMode(clockPin, OUTPUT);
+  pinMode(PIN_LED,   OUTPUT);
+  pinMode(PIN_BUZZ,  OUTPUT);
+  pinMode(PIN_DATA,  OUTPUT);
+  pinMode(PIN_LATCH, OUTPUT);
+  pinMode(PIN_CLK,   OUTPUT);
+  pinMode(PIN_BTN,   INPUT_PULLUP);
+
   lcd.begin(16, 2);
-  
-  lcd.createChar(0, charDino);   lcd.createChar(1, charCactus);
-  lcd.createChar(2, charHeart);  lcd.createChar(3, charCloud);
-  lcd.createChar(4, charMeteor); lcd.createChar(5, charShield);
-  lcd.createChar(6, charBird);
-  
-  lcd.print("  PENTA-STABLE  ");
-  lcd.setCursor(0, 1);
-  lcd.print("   SYSTEM OK    ");
-  delay(1500);
-}
+  ledWrite(0);
 
-void loop() {
-  runMenu();
-}
-
-void updateLEDs(byte pattern) {
-  digitalWrite(latchPin, LOW);
-  shiftOut(dataPin, clockPin, MSBFIRST, pattern);
-  digitalWrite(latchPin, HIGH);
-}
-
-// --- MENU ---
-void runMenu() {
-  updateLEDs(0);
-  int xVal = analogRead(joyX);
-  
-  if (xVal > 800) { selectedGame = (selectedGame + 1) % 5; tone(buzzer, 1200, 30); delay(300); }
-  if (xVal < 200) { selectedGame = (selectedGame - 1 + 5) % 5; tone(buzzer, 1200, 30); delay(300); }
-
+  lcd.setCursor(3, 0); lcd.print("ARCADE  OS");
+  lcd.setCursor(2, 1); lcd.print("v3.1  BOOTING");
+  for (int i = 0; i < 8; i++) {
+    ledWrite((byte)((1 << (i + 1)) - 1));
+    beep(250 + i * 90, 55);
+    delay(90);
+  }
+  delay(200);
+  for (int i = 7; i >= 0; i--) {
+    ledWrite(1 << i);
+    delay(45);
+  }
+  ledWrite(0);
   lcd.clear();
+  lcd.setCursor(1, 0); lcd.print("** ARCADE OS **");
+  lcd.setCursor(0, 1); lcd.print(" MOVE UP TO START"); // UPDATED TEXT
+  beep(880, 100); delay(150); beep(1100, 100);
+  delay(150); beep(1400, 200);
+
+  // Wait for user to move stick Up (or any input)
+  while (!joyUp() && !btnDown()) delay(10); 
+  waitAnyRelease();
+}
+
+// ── MENU SYSTEM ─────────────────────────────────────────────
+
+const char gName0[] PROGMEM = "DINO ADVENTURE";
+const char gName1[] PROGMEM = "PRO REFLEX    ";
+const char gName2[] PROGMEM = "SNAKE RETRO   ";
+const char gName3[] PROGMEM = "SIMON SAYS    ";
+const char* const GAME_NAMES[] PROGMEM = { gName0, gName1, gName2, gName3 };
+
+void showMenu() {
+  static unsigned long lastNav = 0;
+  if (millis() - lastNav > 200) {
+    // Left/Right to change game
+    if (joyRight()) {
+      g_selectedGame = (g_selectedGame + 1) % NUM_GAMES;
+      beep(1800, 25);
+      lastNav = millis();
+    }
+    if (joyLeft()) {
+      g_selectedGame = (g_selectedGame - 1 + NUM_GAMES) % NUM_GAMES;
+      beep(1800, 25);
+      lastNav = millis();
+    }
+  }
+
   lcd.setCursor(0, 0);
-  lcd.print("~ SELECT GAME ~");
+  lcd.print("  ** ARCADE ** ");
   lcd.setCursor(0, 1);
-  const char* games[] = {"1.DINO RUN", "2.SNAKE 4D", "3.REFLEX PRO", "4.METEOR DEFENSE", "5.FLAPPY BIRD"};
-  lcd.print(games[selectedGame]);
+  lcd.print("> ");
 
-  // Select by flicking Joystick UP
-  if (analogRead(joyY) > 800) {
-    lcd.clear(); lcd.print("LOADING..."); delay(1000);
-    if (selectedGame == 0) playDino();
-    else if (selectedGame == 1) playSnake();
-    else if (selectedGame == 2) playReflex();
-    else if (selectedGame == 3) playMeteor();
-    else if (selectedGame == 4) playFlappy();
+  char buf[16];
+  strcpy_P(buf, (char*)pgm_read_word(&(GAME_NAMES[g_selectedGame])));
+  lcd.print(buf);
+  ledWrite(1 << g_selectedGame);
+
+  // CHANGED: Use joyUp() to Enter Game
+  if (joyUp() || btnDown()) {
+    while(joyUp() || btnDown()); // CRITICAL: Wait for release so game doesn't start with a jump/move
+    beep(1800, 60); delay(80); beep(2200, 120);
+    delay(150);
+    launchGame(g_selectedGame);
   }
-  delay(100);
+  delay(80);
 }
 
-// --- GAME 1: DINO RUN ---
-void playDino() {
-  int cactusX = 22, score = 0, speed = 130, dinoY = 1;
-  bool jumping = false;
-  while(true) {
-    if (analogRead(joyY) > 800 && !jumping) { jumping = true; dinoY = 0; tone(buzzer, 1000, 20); }
-    lcd.clear();
-    lcd.setCursor(1, dinoY); lcd.write(byte(0));
-    if (cactusX <= 15) { lcd.setCursor(cactusX, 1); lcd.write(byte(1)); }
-    if (cactusX == 1 && dinoY == 1) break;
-    cactusX--;
-    if (cactusX < -1) { cactusX = random(18, 25); score++; updateLEDs(1 << (score % 8)); }
-    if (jumping) { delay(speed + 50); dinoY = 1; jumping = false; }
-    delay(speed);
-  }
-  gameOver(score);
+void loop() { 
+  showMenu(); 
 }
 
-// --- GAME 2: SNAKE 4D (Fixed movement) ---
-void playSnake() {
-  int sx = 8, sy = 1, fx = 3, fy = 0, score = 0;
-  while(true) {
-    int x = analogRead(joyX), y = analogRead(joyY);
-    if (x > 800) sx++; else if (x < 200) sx--;
-    if (y > 800) sy = 0; else if (y < 200) sy = 1;
-    
-    if (sx > 15) sx = 0; if (sx < 0) sx = 15;
-    
-    lcd.clear();
-    lcd.setCursor(fx, fy); lcd.write(byte(2)); // Heart
-    lcd.setCursor(sx, sy); lcd.print("o");      // Snake
-    
-    if (sx == fx && sy == fy) {
-      score++; tone(buzzer, 2000, 30);
-      fx = random(16); fy = random(2);
-      updateLEDs(0xFF >> (7 - (score%8)));
+// ── GAME ROUTING & OVER ─────────────────────────────────────
+
+void launchGame(int g) {
+  int score = 0;
+  switch (g) {
+    case 0: score = playDino();   break;
+    case 1: score = playReflex(); break;
+    case 2: score = playSnake();  break;
+    case 3: score = playSimon();  break;
+  }
+  bool newRecord = (score > g_hiScore[g]);
+  if (newRecord) g_hiScore[g] = score;
+  handleGameOver(score, newRecord);
+}
+
+void handleGameOver(int score, bool isRecord) {
+  const int goNotes[] = { 523, 494, 440, 392 };
+  const int goDurs[]  = {  90,  90, 100, 350 };
+  digitalWrite(PIN_LED, HIGH);
+  playMelody(goNotes, goDurs, 4);
+  ledFlash(4, 180, 180);
+  digitalWrite(PIN_LED, LOW);
+  ledWrite(0);
+  lcd.clear();
+  if (isRecord) {
+    lcd.setCursor(0, 0); lcd.print(" * NEW RECORD! *");
+    lcd.setCursor(0, 1); lcd.print("  SCORE: "); lcd.print(score);
+    beep(1200, 80); delay(100); beep(1500, 80); delay(100); beep(1900, 300);
+  } else {
+    lcd.setCursor(0, 0); lcd.print("  -- GAME OVER --");
+    lcd.setCursor(0, 1); lcd.print("   SCORE: "); lcd.print(score);
+  }
+  delay(2200);
+}
+
+// ── GAME 1: DINO ADVENTURE ──────────────────────────────────
+
+void loadDinoChars() {
+  lcd.createChar(SLOT_A, SPR_DINO);
+  lcd.createChar(SLOT_B, SPR_CACTUS);
+  lcd.createChar(SLOT_C, SPR_CACTUS2);
+  lcd.createChar(SLOT_D, SPR_CLOUD);
+  lcd.createChar(SLOT_E, SPR_BIRD);
+  lcd.createChar(SLOT_F, SPR_BLOCK);
+}
+
+int playDino() {
+  loadDinoChars();
+  lcd.clear();
+  lcd.setCursor(1, 0); lcd.print("DINO ADVENTURE");
+  lcd.setCursor(1, 1); lcd.print("BTN/UP = JUMP");
+  delay(1000);
+
+  int dinoY = 1; 
+  int jumpFrames = 0;
+  const int JUMP_HOLD = 7;
+  int obs1X = 22, obs1Type = 0;
+  int obs2X = 36, obs2Type = 1;
+  int cloudX = 13;
+  int birdX = -5, birdRow = 0;
+  bool birdActive = false;
+  int score = 0;
+  int frameDelay = 140;
+  unsigned long lastTick = 0;
+  bool obs1Scored = false, obs2Scored = false;
+
+  while (true) {
+    if (millis() - lastTick < (unsigned long)frameDelay) continue;
+    lastTick = millis();
+
+    if ((joyUp() || btnDown()) && dinoY == 1 && jumpFrames == 0) {
+      jumpFrames = JUMP_HOLD;
+      beep(900, 18);
     }
-    delay(200);
-    if (score >= 10) break; 
+    if (jumpFrames > 0) { dinoY = 0; jumpFrames--; } 
+    else { dinoY = 1; }
+
+    obs1X--; obs2X--; cloudX--;
+    if (obs1X < -3) { obs1X = random(20, 30); obs1Type = random(0, 3); obs1Scored = false; }
+    if (obs2X < -3) { obs2X = max(obs1X + random(9, 15), 18); obs2Type = random(0, 3); obs2Scored = false; }
+    if (cloudX < -2) cloudX = random(13, 20);
+
+    if (!birdActive && score >= 5 && random(0, 120) < 4) {
+      birdActive = true; birdX = 16;
+      birdRow = (score > 10 && random(0, 3) == 0) ? 1 : 0;
+    }
+    if (birdActive) { birdX -= 2; if (birdX < -2) birdActive = false; }
+
+    if (!obs1Scored && obs1X < 2) { score++; obs1Scored = true; ledWrite(1 << (score % 8)); beep(1400, 15); }
+    if (!obs2Scored && obs2X < 2) { score++; obs2Scored = true; ledWrite(1 << (score % 8)); beep(1400, 15); }
+    frameDelay = max(55, 140 - score * 4);
+
+    bool dead = false;
+    if (obs1X == 2 || obs1X == 3) {
+      if ((obs1Type == 0 || obs1Type == 1) && dinoY == 1) dead = true;
+      if (obs1Type == 2) dead = true;
+    }
+    if ((obs2X == 2 || obs2X == 3) && dinoY == 1) dead = true;
+    if (birdActive && (birdX == 2 || birdX == 3) && birdRow == dinoY) dead = true;
+
+    lcd.setCursor(0, 0); lcd.print("SC:"); lcd.print(score);
+    for (int c = 6; c <= 15; c++) {
+      lcd.setCursor(c, 0);
+      if (c == cloudX) lcd.write((byte)SLOT_D);
+      else if (birdActive && c == birdX && birdRow == 0) lcd.write((byte)SLOT_E);
+      else if (obs1Type == 2 && c == obs1X) lcd.write((byte)SLOT_F);
+      else lcd.print(' ');
+    }
+    for (int c = 0; c <= 15; c++) {
+      lcd.setCursor(c, 1);
+      if (c == 2) lcd.write((byte)(dinoY == 1 ? SLOT_A : ' '));
+      else if (birdActive && c == birdX && birdRow == 1) lcd.write((byte)SLOT_E);
+      else if (c == obs1X) lcd.write((byte)(obs1Type == 1 ? SLOT_C : SLOT_B));
+      else if (c == obs2X) lcd.write((byte)SLOT_B);
+      else lcd.print(' ');
+    }
+    if (dinoY == 0) { lcd.setCursor(2, 0); lcd.write((byte)SLOT_A); }
+    if (dead) break;
   }
-  gameOver(score);
+  return score;
 }
 
-// --- GAME 3: REFLEX PRO (Fixed Time Display) ---
-void playReflex() {
-  int level = 1; long limit = 1000;
-  while(true) {
-    lcd.clear(); lcd.print("LVL:"); lcd.print(level); lcd.setCursor(8,0); lcd.print("BEST:"); lcd.print(highScoreReflex);
-    lcd.setCursor(0,1); lcd.print("WAIT...");
-    long wait = random(2000, 4500); long sw = millis();
-    while(millis() - sw < wait) {
-      if(abs(analogRead(joyX)-512) > 200) { lcd.clear(); lcd.print("TOO EARLY!"); delay(2000); return; }
+// ── GAME 2: PRO REFLEX ──────────────────────────────────────
+
+int playReflex() {
+  int level = 1, combo = 0;
+  long window = 1100;
+  lcd.clear(); lcd.print("PRO REFLEX"); lcd.setCursor(0, 1); lcd.print("Stay still...");
+  delay(1200);
+
+  while (true) {
+    lcd.clear(); lcd.print("LVL:"); lcd.print(level); lcd.setCursor(8, 0); lcd.print("HI:"); lcd.print(g_hiScore[1]);
+    lcd.setCursor(0, 1); lcd.print("COMBO x"); lcd.print(combo);
+    ledWrite(0x00);
+
+    unsigned long waitDur = random(1600, 4200);
+    unsigned long waitStart = millis();
+    bool faulted = false;
+    while (millis() - waitStart < waitDur) { if (anyInput()) { faulted = true; break; } delay(15); }
+
+    if (faulted) {
+      lcd.clear(); lcd.print("** FAULT! **"); lcd.setCursor(0, 1); lcd.print("Moved early!");
+      beep(180, 600); delay(1400); break;
     }
-    digitalWrite(signalLED, HIGH); tone(buzzer, 1500, 50); long st = millis();
-    while(abs(analogRead(joyX)-512) < 200 && millis() - st < limit);
-    long reaction = millis() - st;
-    digitalWrite(signalLED, LOW);
-    if(reaction < limit) {
-      lcd.clear(); lcd.print("TIME: "); lcd.print(reaction); lcd.print("ms");
-      if(reaction < highScoreReflex) highScoreReflex = reaction;
-      level++; limit -= 50; delay(2000);
+
+    int reqDir = (level >= 4) ? random(0, 4) : -1;
+    const char* dirLabels[] = { "RIGHT ->", "LEFT <- ", "  UP  ^ ", " DOWN v " };
+    byte dirLEDs[] = { 0b10000000, 0b00000001, 0b11111111, 0b01000010 };
+    digitalWrite(PIN_LED, HIGH);
+
+    lcd.clear();
+    if (reqDir == -1) { lcd.print("  >>> GO! <<<   "); lcd.setCursor(0, 1); lcd.print("  Any direction "); ledWrite(0xFF); }
+    else { lcd.print("   PRESS THIS:  "); lcd.setCursor(4, 1); lcd.print(dirLabels[reqDir]); ledWrite(dirLEDs[reqDir]); }
+
+    unsigned long reactionStart = millis();
+    bool hit = false, correct = false;
+    while (millis() - reactionStart < (unsigned long)window) {
+      if (anyInput()) {
+        hit = true;
+        if (reqDir == -1) correct = true;
+        else {
+          if (reqDir == 0 && joyRight()) correct = true;
+          if (reqDir == 1 && joyLeft())  correct = true;
+          if (reqDir == 2 && joyUp())    correct = true;
+          if (reqDir == 3 && joyDown())  correct = true;
+          if (btnDown()) correct = true;
+        }
+        break;
+      }
+    }
+
+    long reactionMs = millis() - reactionStart;
+    digitalWrite(PIN_LED, LOW); ledWrite(0x00);
+
+    if (hit && correct) {
+      combo++; level++;
+      window = max(280L, 1100L - (long)(level * 55));
+      lcd.clear(); lcd.print(reactionMs); lcd.print("ms ");
+      if (reactionMs < 200) lcd.print("GODLIKE!");
+      else if (reactionMs < 400) lcd.print("GREAT!");
+      else lcd.print("OK");
+      delay(900);
+      waitAnyRelease();
     } else {
-      lcd.clear(); lcd.print("TOO SLOW!"); delay(2000); break;
+      lcd.clear(); lcd.print(hit ? " WRONG!" : " SLOW!");
+      beep(200, 700); delay(1400); break;
     }
   }
-  gameOver(level-1);
+  return level - 1;
 }
 
-// --- GAME 4: METEOR DEFENSE (Fixed auto-close) ---
-void playMeteor() {
-  int shieldX = 8, mX = random(16), score = 0, speed = 400;
-  while(true) {
-    // Stage 1: Meteor at top
-    lcd.clear();
-    lcd.setCursor(mX, 0); lcd.write(byte(4)); // Meteor
-    lcd.setCursor(shieldX, 1); lcd.write(byte(5)); // Shield
-    long timer = millis();
-    while(millis() - timer < speed) {
-       if (analogRead(joyX) > 800) shieldX++; else if (analogRead(joyX) < 200) shieldX--;
-       if (shieldX > 15) shieldX = 15; if (shieldX < 0) shieldX = 0;
-       delay(50);
+// ── GAME 3: SNAKE RETRO ─────────────────────────────────────
+
+void loadSnakeChars() {
+  lcd.createChar(SLOT_A, SPR_HEAD);
+  lcd.createChar(SLOT_B, SPR_TAIL);
+  lcd.createChar(SLOT_C, SPR_FOOD);
+}
+
+int playSnake() {
+  loadSnakeChars();
+  const int MAX_SNAKE = 24;
+  int sX[MAX_SNAKE], sY[MAX_SNAKE];
+  int sLen = 3, dirX = 1, dirY = 0, score = 0;
+  int foodX, foodY;
+
+  for (int i = 0; i < sLen; i++) { sX[i] = 4 - i; sY[i] = 1; }
+
+  auto spawnFood = [&]() {
+    while(true) {
+      foodX = random(0, 16); foodY = random(0, 2);
+      bool ok = true;
+      for (int i = 0; i < sLen; i++) if (sX[i] == foodX && sY[i] == foodY) ok = false;
+      if (ok) break;
     }
-    // Stage 2: Meteor falls to bottom
-    lcd.clear();
-    lcd.setCursor(mX, 1); lcd.write(byte(4)); 
-    lcd.setCursor(shieldX, 1); lcd.write(byte(5));
-    delay(200); // Give player time to be at the spot
-    
-    if (mX == shieldX) { 
-      score++; mX = random(16); tone(buzzer, 1800, 20); 
-      updateLEDs(1 << (score%8));
-      if(speed > 150) speed -= 20;
-    } else {
-      break; 
+  };
+  spawnFood();
+
+  unsigned long lastMove = 0;
+  int moveMs = 280;
+
+  while (true) {
+    if (joyRight() && dirX != -1) { dirX = 1; dirY = 0; }
+    if (joyLeft()  && dirX != 1)  { dirX = -1; dirY = 0; }
+    if (joyUp()    && dirY != 1)  { dirX = 0; dirY = -1; }
+    if (joyDown()  && dirY != -1) { dirX = 0; dirY = 1; }
+
+    if (millis() - lastMove < (unsigned long)moveMs) continue;
+    lastMove = millis();
+
+    int nextX = sX[0] + dirX, nextY = sY[0] + dirY;
+    if (nextX < 0 || nextX > 15 || nextY < 0 || nextY > 1) break;
+    for (int i = 0; i < sLen; i++) if (sX[i] == nextX && sY[i] == nextY) return score;
+
+    for (int i = sLen - 1; i > 0; i--) { sX[i] = sX[i-1]; sY[i] = sY[i-1]; }
+    sX[0] = nextX; sY[0] = nextY;
+
+    if (nextX == foodX && nextY == foodY) {
+      score++; beep(2000, 30); if (sLen < MAX_SNAKE) sLen++;
+      spawnFood(); moveMs = max(100, 280 - score * 12);
     }
-  }
-  gameOver(score);
-}
 
-// --- GAME 5: FLAPPY BIRD ---
-void playFlappy() {
-  int birdY = 1, pipeX = 15, score = 0, gap = random(2);
-  while(true) {
-    if (analogRead(joyY) > 800) birdY = 0; else birdY = 1;
     lcd.clear();
-    lcd.setCursor(2, birdY); lcd.write(byte(6));
-    lcd.setCursor(pipeX, gap); lcd.print("!"); 
-    if (pipeX == 2 && birdY != gap) break; 
-    if (pipeX == 2) { score++; tone(buzzer, 1200, 20); }
-    pipeX--;
-    if (pipeX < 0) { pipeX = 15; gap = random(2); }
-    delay(200);
+    lcd.setCursor(foodX, foodY); lcd.write((byte)SLOT_C);
+    for (int i = 0; i < sLen; i++) {
+      lcd.setCursor(sX[i], sY[i]);
+      lcd.write((byte)(i == 0 ? SLOT_A : SLOT_B));
+    }
+    if (score >= 18) break;
   }
-  gameOver(score);
+  return score;
 }
 
-void gameOver(int s) {
-  digitalWrite(signalLED, HIGH); tone(buzzer, 150, 600);
-  lcd.clear(); lcd.print("  GAME OVER!  ");
-  lcd.setCursor(0, 1); lcd.print("SCORE: "); lcd.print(s);
-  for(int i=0; i<3; i++) { updateLEDs(255); delay(200); updateLEDs(0); delay(200); }
-  delay(3000); digitalWrite(signalLED, LOW);
+// ── GAME 4: SIMON SAYS ──────────────────────────────────────
+
+int playSimon() {
+  const int MAX_SEQ = 16;
+  int sequence[MAX_SEQ], level = 0;
+  const byte simonLEDs[] = { 0b11110000, 0b00001111, 0b10101010, 0b01010101 };
+  const int simonFreqs[] = { 523, 659, 784, 988 };
+
+  lcd.clear(); lcd.print("SIMON SAYS"); delay(1000);
+
+  while (level < MAX_SEQ) {
+    sequence[level++] = random(0, 4);
+    lcd.clear(); lcd.print("WATCH: LVL "); lcd.print(level); delay(600);
+    for (int i = 0; i < level; i++) {
+      ledWrite(simonLEDs[sequence[i]]); beep(simonFreqs[sequence[i]], 300);
+      delay(400); ledWrite(0); delay(150);
+    }
+
+    lcd.clear(); lcd.print("YOUR TURN!");
+    for (int i = 0; i < level; i++) {
+      int pressed = -1;
+      unsigned long tStart = millis();
+      while (millis() - tStart < 4000 && pressed == -1) {
+        if (joyRight()) pressed = 0; if (joyLeft()) pressed = 1;
+        if (joyUp()) pressed = 2; if (joyDown()) pressed = 3;
+      }
+      if (pressed != sequence[i]) return level - 1;
+      ledWrite(simonLEDs[pressed]); beep(simonFreqs[pressed], 250);
+      delay(300); ledWrite(0); waitAnyRelease();
+    }
+    delay(500);
+  }
+  return MAX_SEQ;
 }
