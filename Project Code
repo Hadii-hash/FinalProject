@@ -1,0 +1,197 @@
+#include <LiquidCrystal.h>
+
+LiquidCrystal lcd(2, 3, 7, 8, 9, 10);
+
+// Pins
+const int dataPin = 4, latchPin = 5, clockPin = 11;
+const int joyX = A0, joyY = A1; 
+const int buzzer = 6, signalLED = 12;
+
+// --- CUSTOM ASSETS ---
+byte charDino[8]   = { B00111, B00101, B00111, B10110, B11111, B01110, B01010, B00000 };
+byte charCactus[8] = { B00000, B00100, B10101, B00100, B00100, B00100, B00100, B00000 };
+byte charHeart[8]  = { B00000, B01010, B11111, B11111, B01110, B00100, B00000, B00000 };
+byte charCloud[8]  = { B00110, B01111, B11111, B00000, B00000, B00000, B00000, B00000 };
+byte charMeteor[8] = { B00000, B01110, B11111, B11111, B01110, B00100, B00000, B00000 };
+byte charShield[8] = { B11111, B11111, B00000, B00000, B00000, B00000, B00000, B00000 };
+byte charBird[8]   = { B00000, B00110, B11111, B01011, B11111, B00110, B00000, B00000 };
+
+int selectedGame = 0;
+int highScoreReflex = 9999; // Lower is better for reaction time
+
+void setup() {
+  pinMode(signalLED, OUTPUT); pinMode(buzzer, OUTPUT);
+  pinMode(dataPin, OUTPUT); pinMode(latchPin, OUTPUT); pinMode(clockPin, OUTPUT);
+  lcd.begin(16, 2);
+  
+  lcd.createChar(0, charDino);   lcd.createChar(1, charCactus);
+  lcd.createChar(2, charHeart);  lcd.createChar(3, charCloud);
+  lcd.createChar(4, charMeteor); lcd.createChar(5, charShield);
+  lcd.createChar(6, charBird);
+  
+  lcd.print("  PENTA-STABLE  ");
+  lcd.setCursor(0, 1);
+  lcd.print("   SYSTEM OK    ");
+  delay(1500);
+}
+
+void loop() {
+  runMenu();
+}
+
+void updateLEDs(byte pattern) {
+  digitalWrite(latchPin, LOW);
+  shiftOut(dataPin, clockPin, MSBFIRST, pattern);
+  digitalWrite(latchPin, HIGH);
+}
+
+// --- MENU ---
+void runMenu() {
+  updateLEDs(0);
+  int xVal = analogRead(joyX);
+  
+  if (xVal > 800) { selectedGame = (selectedGame + 1) % 5; tone(buzzer, 1200, 30); delay(300); }
+  if (xVal < 200) { selectedGame = (selectedGame - 1 + 5) % 5; tone(buzzer, 1200, 30); delay(300); }
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("~ SELECT GAME ~");
+  lcd.setCursor(0, 1);
+  const char* games[] = {"1.DINO RUN", "2.SNAKE 4D", "3.REFLEX PRO", "4.METEOR DEFENSE", "5.FLAPPY BIRD"};
+  lcd.print(games[selectedGame]);
+
+  // Select by flicking Joystick UP
+  if (analogRead(joyY) > 800) {
+    lcd.clear(); lcd.print("LOADING..."); delay(1000);
+    if (selectedGame == 0) playDino();
+    else if (selectedGame == 1) playSnake();
+    else if (selectedGame == 2) playReflex();
+    else if (selectedGame == 3) playMeteor();
+    else if (selectedGame == 4) playFlappy();
+  }
+  delay(100);
+}
+
+// --- GAME 1: DINO RUN ---
+void playDino() {
+  int cactusX = 22, score = 0, speed = 130, dinoY = 1;
+  bool jumping = false;
+  while(true) {
+    if (analogRead(joyY) > 800 && !jumping) { jumping = true; dinoY = 0; tone(buzzer, 1000, 20); }
+    lcd.clear();
+    lcd.setCursor(1, dinoY); lcd.write(byte(0));
+    if (cactusX <= 15) { lcd.setCursor(cactusX, 1); lcd.write(byte(1)); }
+    if (cactusX == 1 && dinoY == 1) break;
+    cactusX--;
+    if (cactusX < -1) { cactusX = random(18, 25); score++; updateLEDs(1 << (score % 8)); }
+    if (jumping) { delay(speed + 50); dinoY = 1; jumping = false; }
+    delay(speed);
+  }
+  gameOver(score);
+}
+
+// --- GAME 2: SNAKE 4D (Fixed movement) ---
+void playSnake() {
+  int sx = 8, sy = 1, fx = 3, fy = 0, score = 0;
+  while(true) {
+    int x = analogRead(joyX), y = analogRead(joyY);
+    if (x > 800) sx++; else if (x < 200) sx--;
+    if (y > 800) sy = 0; else if (y < 200) sy = 1;
+    
+    if (sx > 15) sx = 0; if (sx < 0) sx = 15;
+    
+    lcd.clear();
+    lcd.setCursor(fx, fy); lcd.write(byte(2)); // Heart
+    lcd.setCursor(sx, sy); lcd.print("o");      // Snake
+    
+    if (sx == fx && sy == fy) {
+      score++; tone(buzzer, 2000, 30);
+      fx = random(16); fy = random(2);
+      updateLEDs(0xFF >> (7 - (score%8)));
+    }
+    delay(200);
+    if (score >= 10) break; 
+  }
+  gameOver(score);
+}
+
+// --- GAME 3: REFLEX PRO (Fixed Time Display) ---
+void playReflex() {
+  int level = 1; long limit = 1000;
+  while(true) {
+    lcd.clear(); lcd.print("LVL:"); lcd.print(level); lcd.setCursor(8,0); lcd.print("BEST:"); lcd.print(highScoreReflex);
+    lcd.setCursor(0,1); lcd.print("WAIT...");
+    long wait = random(2000, 4500); long sw = millis();
+    while(millis() - sw < wait) {
+      if(abs(analogRead(joyX)-512) > 200) { lcd.clear(); lcd.print("TOO EARLY!"); delay(2000); return; }
+    }
+    digitalWrite(signalLED, HIGH); tone(buzzer, 1500, 50); long st = millis();
+    while(abs(analogRead(joyX)-512) < 200 && millis() - st < limit);
+    long reaction = millis() - st;
+    digitalWrite(signalLED, LOW);
+    if(reaction < limit) {
+      lcd.clear(); lcd.print("TIME: "); lcd.print(reaction); lcd.print("ms");
+      if(reaction < highScoreReflex) highScoreReflex = reaction;
+      level++; limit -= 50; delay(2000);
+    } else {
+      lcd.clear(); lcd.print("TOO SLOW!"); delay(2000); break;
+    }
+  }
+  gameOver(level-1);
+}
+
+// --- GAME 4: METEOR DEFENSE (Fixed auto-close) ---
+void playMeteor() {
+  int shieldX = 8, mX = random(16), score = 0, speed = 400;
+  while(true) {
+    // Stage 1: Meteor at top
+    lcd.clear();
+    lcd.setCursor(mX, 0); lcd.write(byte(4)); // Meteor
+    lcd.setCursor(shieldX, 1); lcd.write(byte(5)); // Shield
+    long timer = millis();
+    while(millis() - timer < speed) {
+       if (analogRead(joyX) > 800) shieldX++; else if (analogRead(joyX) < 200) shieldX--;
+       if (shieldX > 15) shieldX = 15; if (shieldX < 0) shieldX = 0;
+       delay(50);
+    }
+    // Stage 2: Meteor falls to bottom
+    lcd.clear();
+    lcd.setCursor(mX, 1); lcd.write(byte(4)); 
+    lcd.setCursor(shieldX, 1); lcd.write(byte(5));
+    delay(200); // Give player time to be at the spot
+    
+    if (mX == shieldX) { 
+      score++; mX = random(16); tone(buzzer, 1800, 20); 
+      updateLEDs(1 << (score%8));
+      if(speed > 150) speed -= 20;
+    } else {
+      break; 
+    }
+  }
+  gameOver(score);
+}
+
+// --- GAME 5: FLAPPY BIRD ---
+void playFlappy() {
+  int birdY = 1, pipeX = 15, score = 0, gap = random(2);
+  while(true) {
+    if (analogRead(joyY) > 800) birdY = 0; else birdY = 1;
+    lcd.clear();
+    lcd.setCursor(2, birdY); lcd.write(byte(6));
+    lcd.setCursor(pipeX, gap); lcd.print("!"); 
+    if (pipeX == 2 && birdY != gap) break; 
+    if (pipeX == 2) { score++; tone(buzzer, 1200, 20); }
+    pipeX--;
+    if (pipeX < 0) { pipeX = 15; gap = random(2); }
+    delay(200);
+  }
+  gameOver(score);
+}
+
+void gameOver(int s) {
+  digitalWrite(signalLED, HIGH); tone(buzzer, 150, 600);
+  lcd.clear(); lcd.print("  GAME OVER!  ");
+  lcd.setCursor(0, 1); lcd.print("SCORE: "); lcd.print(s);
+  for(int i=0; i<3; i++) { updateLEDs(255); delay(200); updateLEDs(0); delay(200); }
+  delay(3000); digitalWrite(signalLED, LOW);
+}
